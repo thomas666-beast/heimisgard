@@ -1,0 +1,8 @@
+# Copy to relay.conf (next to the program) or /etc/heimisgard/relay.conf
+listen = 127.0.0.1:8080
+banlist = bans.txt
+trust-proxy = false       # set to true only when the relay sits behind your own reverse proxy
+
+# Private relay: only nodes with an admission token can join.
+# APP_TOKEN = 1
+# admission-pub = admission.pub

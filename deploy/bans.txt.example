@@ -1,0 +1,2 @@
+# One node ID per line. Everything after '#' is a comment.
+# Changes are picked up within 10 seconds; banned nodes are disconnected at once.

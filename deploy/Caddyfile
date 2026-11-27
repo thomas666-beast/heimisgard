@@ -1,0 +1,7 @@
+relay.example.org {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "geolocation=(), camera=(), microphone=()"
+	}
+	reverse_proxy 127.0.0.1:8080
+}

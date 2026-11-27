@@ -1,0 +1,8 @@
+# Copy to node.conf (next to the program) or /etc/heimisgard/node.conf
+data = heimisgard-data
+relay = http://127.0.0.1:8080
+# relay = https://relay.example.org     # repeat the line to join more relays
+name = "My Hall"                         # first start only; edit later in the admin UI
+description = "Films and code"           # first start only
+admin = 127.0.0.1:9090
+# tokens = relay-tokens                  # tokens for private relays (default: <data>/relay-tokens)
