@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -22,7 +23,8 @@ type instance struct {
 	Name    string   `json:"name"`
 	Kind    string   `json:"kind"` // "relay" or "node"
 	Dir     string   `json:"dir"`
-	Port    int      `json:"port"` // relay: listen port, node: admin port
+	Port    int      `json:"port"`           // relay: listen port, node: admin port
+	Host    string   `json:"host,omitempty"` // relay: IP it listens on
 	Private bool     `json:"private,omitempty"`
 	ID      string   `json:"id,omitempty"`
 	Title   string   `json:"title,omitempty"`
@@ -72,14 +74,14 @@ func main() {
 		err = a.relayCmd(args[1:])
 	case "node":
 		err = a.nodeCmd(args[1:])
+	case "token":
+		err = a.tokenCmd(args[1:])
 	case "status":
 		err = a.statusAll()
 	case "up":
 		err = a.upAll()
 	case "down":
 		err = a.downAll()
-	case "token":
-		err = a.tokenCmd(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q (try: hmg help)", args[0])
 	}
@@ -96,7 +98,7 @@ func fail(err error) {
 func usage() {
 	fmt.Print(`hmg - manage your local Heimisgard relays and nodes
 
-  hmg relay create <name> [--port N] [--private]
+  hmg relay create <name> [--host IP] [--port N] [--private]
   hmg relay list
   hmg relay show <name>
   hmg relay remove <name> [-y]
@@ -110,6 +112,11 @@ func usage() {
   hmg relay|node start|stop|restart <name>... | all
   hmg relay|node logs <name> [-n 40] [-f]
   hmg status | up | down
+
+  hmg token issue <relay> <node> | --id <node-id> [--public URL] [--expires 30d]
+  hmg token list <relay>
+  hmg token revoke <relay> <node> | --id <node-id>
+  hmg token add <node> <relay-name|url> <token>
 
 Global: --home <dir> (or HMG_HOME), default ~/.heimisgard
 `)
@@ -127,7 +134,11 @@ func (a *app) load() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &a.reg)
+	if err := json.Unmarshal(b, &a.reg); err != nil {
+		return err
+	}
+	a.indexHosts()
+	return nil
 }
 
 func (a *app) save() error {
@@ -181,13 +192,39 @@ func (a *app) freePort(start int) int {
 	return start
 }
 
-func busy(p int) bool {
-	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p), 200*time.Millisecond)
+// ---------- addresses ----------
+
+var hostOf = map[int]string{} // relay port -> IP it listens on
+
+func (a *app) indexHosts() {
+	for _, in := range a.reg.Instances {
+		if in.Kind == "relay" && in.Host != "" {
+			hostOf[in.Port] = in.Host
+		}
+	}
+}
+
+func dialHost(p int) string {
+	h := hostOf[p]
+	if h == "" || h == "0.0.0.0" || h == "::" {
+		return "127.0.0.1"
+	}
+	return h
+}
+
+func busyAt(host string, p int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(p)), 200*time.Millisecond)
 	if err != nil {
 		return false
 	}
 	c.Close()
 	return true
+}
+
+func busy(p int) bool { return busyAt(dialHost(p), p) }
+
+func relayURL(port int) string {
+	return "http://" + net.JoinHostPort(dialHost(port), strconv.Itoa(port))
 }
 
 // ---------- helpers ----------
@@ -252,8 +289,6 @@ func confirm(q string, yes bool) bool {
 	return l == "y" || l == "yes"
 }
 
-func relayURL(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
-
 func quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, `'`) + `"` }
 
 func printFile(path string) {
@@ -291,6 +326,7 @@ func (a *app) relayCmd(args []string) error {
 func (a *app) relayCreate(args []string) error {
 	fs := flag.NewFlagSet("relay create", flag.ContinueOnError)
 	port := fs.Int("port", 0, "listen port (default: first free from 8080)")
+	host := fs.String("host", "127.0.0.1", "IP address to listen on (0.0.0.0 = all interfaces)")
 	private := fs.Bool("private", false, "require admission tokens")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -306,17 +342,28 @@ func (a *app) relayCreate(args []string) error {
 	if a.find("relay", name) >= 0 {
 		return fmt.Errorf("relay %q already exists", name)
 	}
+	ip := net.ParseIP(*host)
+	if ip == nil {
+		return errors.New("--host must be an IP address, for example 127.0.0.1, 192.168.1.20 or 0.0.0.0")
+	}
 	p := *port
 	if p == 0 {
 		p = a.freePort(8080)
 	} else if a.portTaken(p) {
 		return fmt.Errorf("port %d is already in use", p)
 	}
+	probe := *host
+	if ip.IsUnspecified() {
+		probe = "127.0.0.1"
+	}
+	if busyAt(probe, p) {
+		return fmt.Errorf("%s:%d is already in use", *host, p)
+	}
 	dir := filepath.Join(a.home, "relays", name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	conf := fmt.Sprintf("listen = 127.0.0.1:%d\n", p)
+	conf := fmt.Sprintf("listen = %s\n", net.JoinHostPort(*host, strconv.Itoa(p)))
 	if *private {
 		bin, err := binary("heimisgard-relay")
 		if err != nil {
@@ -331,7 +378,10 @@ func (a *app) relayCreate(args []string) error {
 	if err := os.WriteFile(filepath.Join(dir, "relay.conf"), []byte(conf), 0o600); err != nil {
 		return err
 	}
-	a.reg.Instances = append(a.reg.Instances, instance{Name: name, Kind: "relay", Dir: dir, Port: p, Private: *private})
+	a.reg.Instances = append(a.reg.Instances, instance{
+		Name: name, Kind: "relay", Dir: dir, Port: p, Private: *private, Host: *host,
+	})
+	hostOf[p] = *host
 	if err := a.save(); err != nil {
 		return err
 	}
@@ -339,7 +389,11 @@ func (a *app) relayCreate(args []string) error {
 	if *private {
 		mode = "private"
 	}
-	fmt.Printf("relay %q created (%s) at %s\n  folder: %s\n", name, mode, relayURL(p), dir)
+	fmt.Printf("relay %q created (%s), listening on %s\n  address here: %s\n  folder: %s\n",
+		name, mode, net.JoinHostPort(*host, strconv.Itoa(p)), relayURL(p), dir)
+	if !ip.IsLoopback() {
+		fmt.Println("  note: the relay speaks plain HTTP. Put HTTPS in front of it (for example Caddy) before nodes on other networks connect, and open the port in your firewall.")
+	}
 	return nil
 }
 
@@ -356,7 +410,11 @@ func (a *app) relayList() error {
 		if r.Private {
 			mode = "private"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t127.0.0.1\t%d\t%s\n", r.Name, mode, relayURL(r.Port), r.Port, status(r))
+		host := r.Host
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n", r.Name, mode, relayURL(r.Port), host, r.Port, status(r))
 	}
 	return w.Flush()
 }
@@ -396,7 +454,7 @@ func (a *app) nodeCmd(args []string) error {
 func (a *app) nodeCreate(args []string) error {
 	fs := flag.NewFlagSet("node create", flag.ContinueOnError)
 	var relays stringList
-	fs.Var(&relays, "relay", "relay name or URL (repeatable)")
+	fs.Var(&relays, "relay", "relay name or full URL (repeatable)")
 	title := fs.String("title", "", "display name (default: the node name)")
 	desc := fs.String("description", "", "short description")
 	admin := fs.Int("admin-port", 0, "admin port (default: first free from 9090)")
@@ -422,7 +480,7 @@ func (a *app) nodeCreate(args []string) error {
 		}
 		i := a.find("relay", r)
 		if i < 0 {
-			return fmt.Errorf("no relay named %q (use a name from 'hmg relay list' or a full URL)", r)
+			return fmt.Errorf("no relay named %q (use a name from 'hmg relay list' or a full URL such as https://relay.example.org)", r)
 		}
 		urls = append(urls, relayURL(a.reg.Instances[i].Port))
 	}
@@ -431,7 +489,7 @@ func (a *app) nodeCreate(args []string) error {
 			urls = append(urls, relayURL(rs[0].Port))
 			fmt.Printf("using the only relay: %s\n", rs[0].Name)
 		} else {
-			fmt.Println("warning: no relay configured; pass --relay <name>")
+			fmt.Println("warning: no relay configured; pass --relay <name or URL>")
 		}
 	}
 	p := *admin
@@ -519,7 +577,11 @@ func (a *app) show(kind string, args []string) error {
 		if in.Private {
 			mode = "private (admission tokens required)"
 		}
-		fmt.Printf("mode:    %s\naddress: %s\nport:    %d\n", mode, relayURL(in.Port), in.Port)
+		host := in.Host
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		fmt.Printf("mode:    %s\naddress: %s\nlistens: %s\n", mode, relayURL(in.Port), net.JoinHostPort(host, strconv.Itoa(in.Port)))
 		printFile(filepath.Join(in.Dir, "relay.conf"))
 		return nil
 	}
@@ -550,6 +612,8 @@ func (a *app) remove(kind string, args []string) error {
 	warn := "This deletes its folder and config."
 	if kind == "node" {
 		warn = "This deletes the node's folder, files and identity key; its ID can never be recovered."
+	} else if in.Private {
+		warn = "This deletes its folder, including the signing keys; every token it issued becomes useless."
 	}
 	if !confirm(fmt.Sprintf("Remove %s %q? %s", kind, name, warn), *yes) {
 		fmt.Println("cancelled")

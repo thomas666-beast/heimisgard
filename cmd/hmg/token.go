@@ -123,7 +123,9 @@ func (a *app) tokenIssue(args []string) error {
 	if err != nil {
 		return err
 	}
-	audience, relURL := fmt.Sprintf("127.0.0.1:%d", r.Port), relayURL(r.Port)
+	relURL := relayURL(r.Port)
+	pu, _ := url.Parse(relURL)
+	audience := pu.Host
 	if *public != "" {
 		u, err := url.Parse(*public)
 		if err != nil || u.Host == "" || !strings.Contains(*public, "://") {
