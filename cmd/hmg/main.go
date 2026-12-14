@@ -103,10 +103,11 @@ func usage() {
   hmg relay show <name>
   hmg relay remove <name> [-y]
 
-  hmg node create <name> [--relay <relay-name|url>]... [--title T] [--description D] [--admin-port N]
+  hmg node create <name> [--relay <relay-name|url>]... [--title T] [--description D] [--admin-port N] [--insecure]
   hmg node list
   hmg node show <name>
   hmg node id <name>
+  hmg node insecure <node> on|off
   hmg node remove <name> [-y]
 
   hmg relay|node start|stop|restart <name>... | all
@@ -423,7 +424,7 @@ func (a *app) relayList() error {
 
 func (a *app) nodeCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: hmg node create|list|show|id|remove|start|stop|restart|logs")
+		return errors.New("usage: hmg node create|list|show|id|insecure|remove|start|stop|restart|logs")
 	}
 	switch args[0] {
 	case "create":
@@ -443,6 +444,8 @@ func (a *app) nodeCmd(args []string) error {
 		}
 		fmt.Println(a.reg.Instances[i].ID)
 		return nil
+	case "insecure":
+		return a.nodeInsecure(args[1:])
 	case "remove", "rm":
 		return a.remove("node", args[1:])
 	case "start", "stop", "restart", "logs":
@@ -458,6 +461,7 @@ func (a *app) nodeCreate(args []string) error {
 	title := fs.String("title", "", "display name (default: the node name)")
 	desc := fs.String("description", "", "short description")
 	admin := fs.Int("admin-port", 0, "admin port (default: first free from 9090)")
+	insecure := fs.Bool("insecure", false, "allow plain http to relays on other machines (testing only)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -492,6 +496,15 @@ func (a *app) nodeCreate(args []string) error {
 			fmt.Println("warning: no relay configured; pass --relay <name or URL>")
 		}
 	}
+	needInsecure := false
+	for _, u := range urls {
+		if plainRemote(u) {
+			needInsecure = true
+		}
+	}
+	if needInsecure && !*insecure {
+		return errors.New("a relay uses plain http on another machine, which nodes refuse. Use https, or add --insecure for testing on a trusted network")
+	}
 	p := *admin
 	if p == 0 {
 		p = a.freePort(9090)
@@ -510,6 +523,9 @@ func (a *app) nodeCreate(args []string) error {
 	sb.WriteString("data = data\n")
 	for _, u := range urls {
 		sb.WriteString("relay = " + u + "\n")
+	}
+	if needInsecure {
+		sb.WriteString("insecure-relay = true\n")
 	}
 	sb.WriteString("name = " + quote(t) + "\n")
 	if *desc != "" {
